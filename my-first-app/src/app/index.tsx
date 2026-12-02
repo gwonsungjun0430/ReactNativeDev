@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { confirmDelete } from "../lib/confirmDelete";
 import {
   View,
   Text,
@@ -228,7 +229,11 @@ export default function Index() {
                   )}
                 </View>
               </Pressable>
-              <Pressable onPress={() => deleteTodo(item.id)}>
+              <Pressable
+                onPress={() =>
+                  confirmDelete(item.title, () => deleteTodo(item.id))
+                }
+              >
                 <Text style={styles.deleteText}>삭제</Text>
               </Pressable>
             </View>
