@@ -149,18 +149,21 @@ export default function Index() {
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <View style={styles.titleRow}>
-        <Text style={styles.title}>오늘 할 일</Text>
-        <View style={styles.linkRow}>
-          <Link href="/schedule" style={styles.headerLink}>
-            🕒 일정
-          </Link>
-          <Link href="/calendar" style={styles.headerLink}>
-            📅 달력
-          </Link>
-          <Link href={"/settings" as any} style={styles.headerLink}>
-            ⚙️ 설정
-          </Link>
-        </View>
+              <Text style={styles.title}>오늘 할 일</Text>
+      <View style={styles.linkRow}>
+        <Link href="/schedule" style={styles.headerLink}>
+          🕒 일정
+        </Link>
+        <Link href="/calendar" style={styles.headerLink}>
+          📅 달력
+        </Link>
+        <Link href={"/focus" as any} style={styles.headerLink}>
+          🧭 정리
+        </Link>
+        <Link href="/settings" style={styles.headerLink}>
+          ⚙️ 설정
+        </Link>
+      </View>
       </View>
       <Text style={styles.count}>
         완료 {doneCount} / 전체 {todayTodos.length}
@@ -257,7 +260,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   title: { fontSize: 28, fontWeight: "bold", color: "#000" },
-  linkRow: { flexDirection: "row", gap: 12 },
+  linkRow: { flexDirection: "row", gap: 16, marginTop: 8 },
   headerLink: { color: "#2563eb", fontSize: 15, fontWeight: "600" },
   count: { color: "#666", marginTop: 4, marginBottom: 20 },
   inputRow: { flexDirection: "row", gap: 8, marginBottom: 20 },
