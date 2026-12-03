@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { confirmDelete } from "../lib/confirmDelete";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Animated,
+  BackHandler,
+  Modal,
   View,
   Text,
   TextInput,
@@ -10,9 +12,15 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
-import { Link, useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { TimeFormat, formatSlotClock, useTimeFormat } from "../lib/timeSettings";
+import { confirmDelete } from "../lib/confirmDelete";
+import {
+  TimeFormat,
+  formatSlotClock,
+  useTimeFormat,
+} from "../lib/timeSettings";
+
 type Todo = {
   id: string;
   title: string;
@@ -22,6 +30,26 @@ type Todo = {
 };
 
 const STORAGE_KEY = "todos";
+const MORNING_KEY = "morningPromptDismissed";
+const MORNING_START = 5; // 아침 시작 시각 (5시)
+const MORNING_END = 12; // 아침 끝 시각 (12시 전까지)
+
+const MENU_ITEMS: { label: string; href: string }[] = [
+  { label: "🕒 일정", href: "/schedule" },
+  { label: "📅 달력", href: "/calendar" },
+  { label: "🧭 정리", href: "/focus" },
+  { label: "🌱 인생 잔디", href: "/life" },
+  { label: "⚙️ 설정", href: "/settings" },
+];
+
+const QUOTES = [
+  "한번 지나간 시간은 다시 돌아오지 않는다.",
+  "오늘 하루는 만족스러우셨나요?",
+  "오늘 하루에 집중하고 조급하지 마라.",
+  "너의 속도대로 차근차근 가라.",
+  "타인과 비교하지 말고 모든 것에 감사하라.",
+];
+
 const COLORS = ["#6d28d9", "#2563eb", "#059669", "#d97706", "#db2777", "#0891b2"];
 const SLOTS_PER_DAY = 144;
 const DAY_START_SLOT = 5 * 6; // 시간표는 5시부터 시작
@@ -45,14 +73,6 @@ const formatKorean = (minutes: number) => {
   return `${m}분`;
 };
 
-// // 칸 번호 -> "09:00" 형식 (24시간제)
-// const formatClock = (slot: number) => {
-//   const minutes = (slot % SLOTS_PER_DAY) * 10;
-//   const h = Math.floor(minutes / 60) % 24;
-//   const m = minutes % 60;
-//   return `${pad(h)}:${pad(m)}`;
-// };
-
 // 5시를 기준으로 한 하루의 순서 (이어진 칸을 찾기 위해 사용)
 const dayOrder = (slot: number) =>
   (slot - DAY_START_SLOT + SLOTS_PER_DAY) % SLOTS_PER_DAY;
@@ -75,8 +95,9 @@ const getRangeTexts = (slots: number[], format: TimeFormat) => {
     prev = cur;
   }
   ranges.push({ start, end: prev + 1 });
-    return ranges.map(
-    (r) => `${formatSlotClock(r.start, format)} ~ ${formatSlotClock(r.end, format)}`
+  return ranges.map(
+    (r) =>
+      `${formatSlotClock(r.start, format)} ~ ${formatSlotClock(r.end, format)}`
   );
 };
 
@@ -85,9 +106,108 @@ export default function Index() {
   const [todos, setTodos] = useState<Todo[]>([]);
   const [loaded, setLoaded] = useState(false);
 
+  const router = useRouter();
   const todayKey = getTodayKey();
   const timeFormat = useTimeFormat();
 
+  // ---------- 햄버거 메뉴 ----------
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  // ---------- 아침 기록 안내 ----------
+  const [morningOpen, setMorningOpen] = useState(false);
+  const [morningText, setMorningText] = useState("");
+  const morningChecked = useRef(false);
+
+  useEffect(() => {
+    if (!loaded || morningChecked.current) return;
+    morningChecked.current = true;
+    const hour = new Date().getHours();
+    if (hour < MORNING_START || hour >= MORNING_END) return;
+    if (todos.some((t) => t.date === todayKey)) return;
+    AsyncStorage.getItem(MORNING_KEY)
+      .then((saved) => {
+        if (saved !== todayKey) setMorningOpen(true);
+      })
+      .catch(() => setMorningOpen(true));
+  }, [loaded, todos, todayKey]);
+
+  const addMorningTodo = () => {
+    const title = morningText.trim();
+    if (!title) return;
+    setTodos((prev) => [
+      { id: Date.now().toString(), title, done: false, date: todayKey },
+      ...prev,
+    ]);
+    setMorningText("");
+  };
+
+  const dismissMorningToday = () => {
+    AsyncStorage.setItem(MORNING_KEY, todayKey).catch(() => {});
+    setMorningOpen(false);
+  };
+
+  // ---------- 뒤로 가기 배너 ----------
+  const [quote, setQuote] = useState<string | null>(null);
+  const quoteRef = useRef<string | null>(null);
+  const lastQuoteIndex = useRef(-1);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fade = useRef(new Animated.Value(0)).current;
+
+  const showQuote = useCallback(() => {
+    let index = Math.floor(Math.random() * QUOTES.length);
+    if (index === lastQuoteIndex.current) index = (index + 1) % QUOTES.length;
+    lastQuoteIndex.current = index;
+    quoteRef.current = QUOTES[index];
+    setQuote(QUOTES[index]);
+    fade.setValue(0);
+    Animated.timing(fade, {
+      toValue: 1,
+      duration: 250,
+      useNativeDriver: true,
+    }).start();
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      quoteRef.current = null;
+      setQuote(null);
+    }, 4000);
+  }, [fade]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const subscription = BackHandler.addEventListener(
+        "hardwareBackPress",
+        () => {
+          // 열려 있는 창이 있으면 그 창만 닫기
+          if (menuOpen) {
+            setMenuOpen(false);
+            return true;
+          }
+          if (morningOpen) {
+            setMorningOpen(false);
+            return true;
+          }
+          // 이전 화면이 있으면 기본 뒤로 가기
+          if (router.canGoBack()) return false;
+          // 배너가 떠 있을 때 한 번 더 누르면 앱 종료
+          if (quoteRef.current) {
+            BackHandler.exitApp();
+            return true;
+          }
+          showQuote();
+          return true;
+        }
+      );
+      return () => subscription.remove();
+    }, [router, showQuote, menuOpen, morningOpen])
+  );
+
+  useEffect(() => {
+    return () => {
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    };
+  }, []);
+
+  // ---------- 할 일 불러오기/저장 ----------
   // 이 화면이 열릴 때마다 저장된 목록 불러오기
   useFocusEffect(
     useCallback(() => {
@@ -149,21 +269,14 @@ export default function Index() {
       behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
       <View style={styles.titleRow}>
-              <Text style={styles.title}>오늘 할 일</Text>
-      <View style={styles.linkRow}>
-        <Link href="/schedule" style={styles.headerLink}>
-          🕒 일정
-        </Link>
-        <Link href="/calendar" style={styles.headerLink}>
-          📅 달력
-        </Link>
-        <Link href={"/focus" as any} style={styles.headerLink}>
-          🧭 정리
-        </Link>
-        <Link href="/settings" style={styles.headerLink}>
-          ⚙️ 설정
-        </Link>
-      </View>
+        <Text style={styles.title}>오늘 할 일</Text>
+        <Pressable
+          style={styles.menuButton}
+          onPress={() => setMenuOpen(true)}
+          hitSlop={8}
+        >
+          <Text style={styles.menuIcon}>☰</Text>
+        </Pressable>
       </View>
       <Text style={styles.count}>
         완료 {doneCount} / 전체 {todayTodos.length}
@@ -243,6 +356,95 @@ export default function Index() {
           );
         }}
       />
+
+      {/* 뒤로 가기 배너 */}
+      {quote && (
+        <Animated.View style={[styles.banner, { opacity: fade }]}>
+          <Text style={styles.bannerText}>{quote}</Text>
+          <Text style={styles.bannerHint}>한 번 더 뒤로 가면 앱이 종료돼요</Text>
+        </Animated.View>
+      )}
+
+      {/* 아침 기록 안내 창 */}
+      <Modal
+        visible={morningOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMorningOpen(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>좋은 아침이에요 ☀️</Text>
+            <Text style={styles.modalSub}>오늘 할 일을 기록해볼까요?</Text>
+
+            <View style={styles.inputRow}>
+              <TextInput
+                style={styles.input}
+                value={morningText}
+                onChangeText={setMorningText}
+                placeholder="오늘 할 일"
+                placeholderTextColor="#888"
+                onSubmitEditing={addMorningTodo}
+                returnKeyType="done"
+                autoFocus
+              />
+              <Pressable style={styles.addButton} onPress={addMorningTodo}>
+                <Text style={styles.addButtonText}>추가</Text>
+              </Pressable>
+            </View>
+
+            {todos
+              .filter((t) => t.date === todayKey)
+              .slice(0, 5)
+              .map((t) => (
+                <Text key={t.id} style={styles.modalItem}>
+                  • {t.title}
+                </Text>
+              ))}
+
+            <Pressable
+              style={styles.modalDone}
+              onPress={() => setMorningOpen(false)}
+            >
+              <Text style={styles.modalDoneText}>완료</Text>
+            </Pressable>
+            <Pressable onPress={dismissMorningToday}>
+              <Text style={styles.modalSkip}>오늘은 그만 보기</Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* 햄버거 메뉴 창 */}
+      <Modal
+        visible={menuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuOpen(false)}
+      >
+        <Pressable
+          style={styles.menuOverlay}
+          onPress={() => setMenuOpen(false)}
+        >
+          <View style={styles.menuCard}>
+            {MENU_ITEMS.map((item) => (
+              <Pressable
+                key={item.href}
+                style={styles.menuItem}
+                onPress={() => {
+                  setMenuOpen(false);
+                  router.push(item.href as any);
+                }}
+              >
+                <Text style={styles.menuItemText}>{item.label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </Pressable>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -260,8 +462,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   title: { fontSize: 28, fontWeight: "bold", color: "#000" },
-  linkRow: { flexDirection: "row", gap: 16, marginTop: 8 },
-  headerLink: { color: "#2563eb", fontSize: 15, fontWeight: "600" },
   count: { color: "#666", marginTop: 4, marginBottom: 20 },
   inputRow: { flexDirection: "row", gap: 8, marginBottom: 20 },
   input: {
@@ -316,4 +516,62 @@ const styles = StyleSheet.create({
   noTimeText: { fontSize: 12, color: "#aaa", marginTop: 3 },
   deleteText: { color: "#dc2626", fontWeight: "600" },
   empty: { textAlign: "center", color: "#888", marginTop: 40 },
+
+  // 햄버거 메뉴
+  menuButton: { padding: 6 },
+  menuIcon: { fontSize: 26, color: "#2563eb" },
+  menuOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.3)",
+    alignItems: "flex-end",
+    paddingTop: 100,
+    paddingRight: 20,
+  },
+  menuCard: {
+    backgroundColor: "#fff",
+    borderRadius: 12,
+    paddingVertical: 6,
+    minWidth: 160,
+    elevation: 8,
+  },
+  menuItem: { paddingVertical: 14, paddingHorizontal: 20 },
+  menuItemText: { fontSize: 16, color: "#111", fontWeight: "600" },
+
+  // 아침 안내 창
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
+  modalCard: { backgroundColor: "#fff", borderRadius: 16, padding: 20 },
+  modalTitle: { fontSize: 22, fontWeight: "bold", color: "#000" },
+  modalSub: { fontSize: 15, color: "#666", marginTop: 6, marginBottom: 16 },
+  modalItem: { fontSize: 15, color: "#333", marginTop: 6 },
+  modalDone: {
+    backgroundColor: "#2563eb",
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: "center",
+    marginTop: 18,
+  },
+  modalDoneText: { color: "#fff", fontWeight: "bold", fontSize: 16 },
+  modalSkip: { textAlign: "center", color: "#888", fontSize: 13, marginTop: 14 },
+
+  // 뒤로 가기 배너
+  banner: {
+    position: "absolute",
+    left: 20,
+    right: 20,
+    bottom: 40,
+    backgroundColor: "#111827",
+    borderRadius: 12,
+    paddingVertical: 16,
+    paddingHorizontal: 18,
+    elevation: 10,
+    zIndex: 10,
+    pointerEvents: "none",
+  },
+  bannerText: { color: "#fff", fontSize: 16, fontWeight: "600", lineHeight: 22 },
+  bannerHint: { color: "#9ca3af", fontSize: 12, marginTop: 6 },
 });
